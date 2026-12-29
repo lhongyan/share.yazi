@@ -137,8 +137,10 @@ end
 -- ya.sync 的函数体会被序列化后在主线程重编译执行，不能捕获任何局部变量
 local get_selected_paths = ya.sync(function()
 	local tab, paths = cx.active, {}
-	for _, u in pairs(tab.selected) do
-		paths[#paths + 1] = tostring(u)
+	for _, f in pairs(tab.selected) do
+		-- tab.selected 的值是 File 对象，需取其 .url 字段转为路径字符串
+		local u = type(f) == "string" and f or tostring(f.url or f)
+		paths[#paths + 1] = u
 	end
 	if #paths == 0 and tab.current.hovered then
 		paths[1] = tostring(tab.current.hovered.url)
