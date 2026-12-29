@@ -155,25 +155,191 @@ local function cmd_add()
 	notify(msg)
 end
 
+-- 非挂起式悬浮面板：通过 Modal:children_add 把自绘组件叠加在 yazi 界面上，
+-- 用 ya.which({silent = true}) 原生捕获按键（yazi 不挂起，按键也不会触发文件操作）。
+
+local PANEL_CANDS = {
+	{ on = { "j", "<Down>" }, desc = "下一项" },
+	{ on = { "k", "<Up>" }, desc = "上一项" },
+	{ on = "y", desc = "复制链接" },
+	{ on = "d", desc = "删除分享" },
+	{ on = { "q", "<Esc>" }, desc = "关闭面板" },
+}
+
+local fetch_rows = nil
+
+local panel_set_state = ya.sync(function(st, rows, selected, msg, open)
+	st._share_panel = st._share_panel or {}
+	local p = st._share_panel
+	if rows ~= nil then p.rows = rows end
+	if selected ~= nil then p.selected = selected end
+	if msg ~= nil then p.msg = msg end
+	if open ~= nil then p.open = open end
+	ui.render()
+end)
+
+local panel_is_open = ya.sync(function(st)
+	return st._share_panel ~= nil and st._share_panel.open == true
+end)
+
+local panel_mount = ya.sync(function(st)
+	st._share_panel = st._share_panel or { rows = {}, selected = 1, msg = "就绪", open = true }
+	local Panel = { _id = "share.yazi.panel" }
+	Panel.__index = Panel
+
+	function Panel:new(area)
+		return setmetatable({ _area = area }, self)
+	end
+
+	function Panel:redraw()
+		local p = st._share_panel
+		if not p or not p.open then
+			return {}
+		end
+		local area = self._area
+		local total = #p.rows
+		local bw = math.min(area.w - 4, 84)
+		if bw < 30 then bw = area.w end
+		local max_show = math.floor((area.h - 7) / 2)
+		if max_show < 1 then max_show = 1 end
+		local bh = math.min(area.h - 2, math.max(7, math.min(total, max_show) * 2 + 6))
+
+		local bx = area.x + math.max(0, math.floor((area.w - bw) / 2))
+		local by = area.y + math.max(0, math.floor((area.h - bh) / 2))
+		local box = ui.Rect { x = bx, y = by, w = bw, h = bh }
+
+		-- 可视窗口内滚动显示，保证选中项始终可见
+		local first = 1
+		if total > max_show then
+			first = p.selected - max_show + 1
+			if first < 1 then first = 1 end
+			if first + max_show - 1 > total then first = total - max_show + 1 end
+			if first < 1 then first = 1 end
+		end
+
+		local bg = ui.Style():bg("#282828"):fg("#ebdbb2")
+		local out = {
+			ui.Clear(box),
+			ui.Border(ui.Edge.ALL):area(box):type(ui.Border.ROUNDED):style(ui.Style():bg("#282828"):fg("#fe8019")),
+		}
+		local tx, tw = bx + 2, bw - 4
+		out[#out + 1] = ui.Text((" share.yazi 分享面板（共 %d 项）"):format(total))
+			:area(ui.Rect { x = tx, y = by + 1, w = tw, h = 1 })
+			:style(ui.Style():bg("#282828"):fg("#fe8019"):bold())
+
+		for i = first, math.min(total, first + max_show - 1) do
+			local r = p.rows[i]
+			local row_idx = i - first
+			local y = by + 3 + row_idx * 2
+			local sel = (i == p.selected)
+			local prefix = sel and "▸ " or "  "
+			local kind_tag = r.kind == "dir" and "[目录] " or "[文件] "
+			local path_style = sel and ui.Style():bg("#3c3836"):fg("#fe8019"):bold() or bg
+			local url_style = sel and ui.Style():bg("#3c3836"):fg("#b8bb26") or ui.Style():bg("#282828"):fg("#928374")
+			out[#out + 1] = ui.Text(prefix .. kind_tag .. r.path)
+				:area(ui.Rect { x = tx, y = y, w = tw, h = 1 }):style(path_style)
+			out[#out + 1] = ui.Text("   " .. r.url)
+				:area(ui.Rect { x = tx, y = y + 1, w = tw, h = 1 }):style(url_style)
+		end
+
+		local msg = p.msg or ""
+		if msg:len() > (tw - 2) then
+			msg = msg:sub(1, tw - 2) .. "…"
+		end
+		out[#out + 1] = ui.Text(msg)
+			:area(ui.Rect { x = tx, y = by + bh - 3, w = tw, h = 1 })
+			:style(ui.Style():bg("#282828"):fg("#b8bb26"))
+		out[#out + 1] = ui.Text(" j/k 移动   y 复制链接   d 删除分享   q 关闭")
+			:area(ui.Rect { x = tx, y = by + bh - 2, w = tw, h = 1 })
+			:style(ui.Style():bg("#282828"):fg("#928374"))
+		return out
+	end
+
+	if not st._share_modal_id then
+		st._share_modal_id = Modal:children_add(Panel, 2000)
+	end
+	ui.render()
+end)
+
+local panel_unmount = ya.sync(function(st)
+	st._share_panel = nil
+	if st._share_modal_id then
+		Modal:children_remove(st._share_modal_id)
+		st._share_modal_id = nil
+	end
+	ui.render()
+end)
+
+fetch_rows = function(st)
+	local body = api(st.port, st.token, "GET", "/-/api/list")
+	local rows = {}
+	for line in (body or ""):gmatch("[^\r\n]+") do
+		local token, url, kind, path = line:match("^(%x+)\t([^\t]+)\t([^\t]+)\t(.*)$")
+		if token then
+			rows[#rows + 1] = { token = token, url = url, kind = kind, path = path }
+		end
+	end
+	table.sort(rows, function(a, b) return a.path < b.path end)
+	return rows
+end
+
+local function clamp_index(i, n)
+	if n <= 0 then return 1 end
+	if i < 1 then return 1 end
+	if i > n then return n end
+	return i
+end
+
 local function cmd_panel()
 	local st = ensure_server()
 	if not st then
 		return notify("服务端启动失败", "error")
 	end
-	-- 官方 fzf/zoxide 同款：挂起 yazi 界面，把 tty 交给面板，退出后恢复
-	local permit = ui.hide()
+	if panel_is_open() then
+		return notify("分享面板已打开", "warn")
+	end
+
+	local rows = fetch_rows(st)
+	local selected = 1
+	panel_set_state(rows, selected, "就绪", true)
+	panel_mount()
+
 	local ok, err = pcall(function()
-		local child = Command(BIN):arg("panel")
-			:stdin(Command.INHERIT):stdout(Command.INHERIT):stderr(Command.INHERIT):spawn()
-		if not child then
-			error("无法启动面板进程")
-		end
-		local ret, werr = child:wait_with_output()
-		if not ret then
-			error("wait_with_output 失败: " .. tostring(werr))
+		while true do
+			local idx = ya.which({ cands = PANEL_CANDS, silent = true })
+			if idx == nil then
+				-- 非候选键忽略，不关闭面板也不传递给 yazi
+			elseif idx == 5 then
+				break -- q / Esc
+			elseif idx == 1 then
+				selected = clamp_index(selected + 1, #rows)
+				panel_set_state(nil, selected, nil, nil)
+			elseif idx == 2 then
+				selected = clamp_index(selected - 1, #rows)
+				panel_set_state(nil, selected, nil, nil)
+			elseif idx == 3 then
+				if rows[selected] then
+					local url = rows[selected].url
+					set_clipboard(url)
+					panel_set_state(nil, nil, "已复制到剪贴板: " .. url, nil)
+				else
+					panel_set_state(nil, nil, "没有可复制的分享", nil)
+				end
+			elseif idx == 4 then
+				if rows[selected] then
+					local tok = rows[selected].token
+					api(st.port, st.token, "POST", "/-/api/remove", { token = tok })
+					rows = fetch_rows(st)
+					selected = clamp_index(selected, #rows)
+					panel_set_state(rows, selected, "已取消该分享（链接已失效）", nil)
+				else
+					panel_set_state(nil, nil, "当前没有可取消的分享", nil)
+				end
+			end
 		end
 	end)
-	permit:drop()
+
+	panel_unmount()
 	if not ok then
 		notify("面板异常退出: " .. tostring(err), "error")
 	end
@@ -193,15 +359,21 @@ end
 
 return {
 	entry = function(_, job)
-		local action = (job.args and job.args[1]) or "add"
-		if action == "add" then
-			cmd_add()
-		elseif action == "panel" then
-			cmd_panel()
-		elseif action == "stop" then
-			cmd_stop()
-		else
-			notify("未知命令: " .. tostring(action), "error")
+		local ok, err = pcall(function()
+			local action = (job.args and job.args[1]) or "add"
+			if action == "add" then
+				cmd_add()
+			elseif action == "panel" then
+				cmd_panel()
+			elseif action == "stop" then
+				cmd_stop()
+			else
+				notify("未知命令: " .. tostring(action), "error")
+			end
+		end)
+		if not ok then
+			ya.err("share.yazi error: " .. tostring(err))
+			ya.notify({ title = "share.yazi 错误", content = tostring(err), level = "error", timeout = 15 })
 		end
 	end,
 }
