@@ -41,7 +41,7 @@ local function ensure_binary()
 	end
 	local ok = run({
 		"sh", "-c",
-		'set -e; d="$1"; a="$2"; mkdir -p "$d"; if [ ! -x "$d/share-yazi" ] || ! cmp -s "$a" "$d/share-yazi"; then cp "$a" "$d/share-yazi"; chmod 755 "$d/share-yazi"; fi',
+		'set -e; d="$1"; a="$2"; mkdir -p "$d"; if [ ! -x "$d/share-yazi" ] || ! cmp -s "$a" "$d/share-yazi"; then t="$d/.share-yazi.new.$$"; cp "$a" "$t"; chmod 755 "$t"; mv -f "$t" "$d/share-yazi"; fi',
 		"sh", DATA_BIN_DIR, ASSET_BIN,
 	})
 	if ok ~= nil then

@@ -181,6 +181,19 @@ fn share_url(state: &ServerState, token: &str) -> String {
     format!("http://{}:{}/{}", state.lan_ip, state.port, token)
 }
 
+/// 对外提供的分享 URL：文件分享在末尾附上原始文件名，便于浏览器/curl 保存原名
+fn share_public_url(state: &ServerState, token: &str, sh: &Share) -> String {
+    if sh.is_dir {
+        return share_url(state, token);
+    }
+    let name = sh
+        .root
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".to_string());
+    format!("{}/{}", share_url(state, token), url_encode_path(&name, false))
+}
+
 fn save_state(state: &ServerState) {
     let shares = state.shares.lock().unwrap();
     let mut items = String::new();
@@ -193,7 +206,7 @@ fn save_state(state: &ServerState) {
             json_escape(token),
             json_escape(&sh.root.to_string_lossy()),
             sh.is_dir,
-            json_escape(&share_url(state, token))
+            json_escape(&share_public_url(state, token, sh))
         ));
     }
     let content = format!(
@@ -429,7 +442,7 @@ fn parse_range(header: &str, size: u64) -> Option<Result<(u64, u64), ()>> {
     Some(Ok((start, end)))
 }
 
-fn serve_file(stream: &mut TcpStream, path: &Path, req: &HttpRequest, download_name: Option<&str>) {
+fn serve_file(stream: &mut TcpStream, path: &Path, req: &HttpRequest, orig_name: &str, force_download: bool) {
     let mut file = match File::open(path) {
         Ok(f) => f,
         Err(_) => return send_html_error(stream, 403, "Forbidden", "文件无法读取"),
@@ -477,13 +490,11 @@ fn serve_file(stream: &mut TcpStream, path: &Path, req: &HttpRequest, download_n
         extra.push(("Content-Range".into(), format!("bytes {}-{}/{}", start, end, size)));
     }
     let ctype = mime_type(path);
-    let mut cd: Option<String> = None;
-    if let Some(name) = download_name {
-        cd = Some(format!(
-            "attachment; filename=\"download\"; filename*=UTF-8''{}",
-            url_encode_path(name, false)
-        ));
-    }
+    let cd = Some(format!(
+        "{}; filename*=UTF-8''{}",
+        if force_download { "attachment" } else { "inline" },
+        url_encode_path(orig_name, false)
+    ));
 
     let mut head = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n",
@@ -666,7 +677,7 @@ fn handle_client(mut stream: TcpStream, peer_ip: std::net::IpAddr, state: Arc<Se
                     body.push_str(&format!(
                         "{}\t{}\t{}\t{}\n",
                         token,
-                        share_url(&state, token),
+                        share_public_url(&state, token, sh),
                         if sh.is_dir { "dir" } else { "file" },
                         sh.root.to_string_lossy()
                     ));
@@ -690,7 +701,7 @@ fn handle_client(mut stream: TcpStream, peer_ip: std::net::IpAddr, state: Arc<Se
                 // 已分享过的路径直接复用原链接
                 for (token, sh) in shares.iter() {
                     if sh.root == root {
-                        let out = format!("{}\t{}\n", token, share_url(&state, token));
+                        let out = format!("{}\t{}\n", token, share_public_url(&state, token, sh));
                         drop(shares);
                         return send_text(&mut stream, 200, "OK", &out);
                     }
@@ -699,13 +710,12 @@ fn handle_client(mut stream: TcpStream, peer_ip: std::net::IpAddr, state: Arc<Se
                 while shares.contains_key(&new_token) {
                     new_token = random_hex(16);
                 }
-                shares.insert(
-                    new_token.clone(),
-                    Share { root: root.clone(), is_dir: meta.is_dir() },
-                );
+                let sh_new = Share { root: root.clone(), is_dir: meta.is_dir() };
+                let public = share_public_url(&state, &new_token, &sh_new);
+                shares.insert(new_token.clone(), sh_new);
                 drop(shares);
                 save_state(&state);
-                let out = format!("{}\t{}\n", new_token, share_url(&state, &new_token));
+                let out = format!("{}\t{}\n", new_token, public);
                 send_text(&mut stream, 200, "OK", &out);
             }
             "/-/api/remove" => {
@@ -750,14 +760,21 @@ fn handle_client(mut stream: TcpStream, peer_ip: std::net::IpAddr, state: Arc<Se
     };
 
     if !share.is_dir {
-        // 文件分享只允许访问根 URL，禁止带任何子路径
-        if !sub_raw.is_empty() && sub_raw != "/" {
-            return send_html_error(&mut stream, 404, "Not Found", "链接不存在");
+        let orig_name = share
+            .root
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "file".to_string());
+        // 文件分享只允许：根 URL、带 /、或 /<原始文件名>；其余路径一律 404
+        let sub_trim = sub_raw.trim_start_matches('/');
+        if !sub_trim.is_empty() {
+            let decoded = String::from_utf8_lossy(&url_decode(sub_trim, false)).to_string();
+            if decoded != orig_name {
+                return send_html_error(&mut stream, 404, "Not Found", "链接不存在");
+            }
         }
-        let name = share.root.file_name().map(|s| s.to_string_lossy().to_string());
         let is_dl = req.query.split('&').any(|kv| kv == "download=1");
-        let dl_name = if is_dl { name.as_deref() } else { None };
-        return serve_file(&mut stream, &share.root, &req, dl_name);
+        return serve_file(&mut stream, &share.root, &req, &orig_name, is_dl);
     }
 
     // 目录分享：先 URL 解码，拒绝路径穿越，再做 canonicalize 前缀校验防符号链接逃逸
@@ -803,7 +820,8 @@ fn handle_client(mut stream: TcpStream, peer_ip: std::net::IpAddr, state: Arc<Se
     }
     let is_dl = req.query.split('&').any(|kv| kv == "download=1");
     let name = canonical.file_name().map(|s| s.to_string_lossy().to_string());
-    serve_file(&mut stream, &canonical, &req, if is_dl { name.as_deref() } else { None });
+    let fname = name.unwrap_or_else(|| "file".to_string());
+    serve_file(&mut stream, &canonical, &req, &fname, is_dl);
 }
 
 fn state_dir() -> PathBuf {
