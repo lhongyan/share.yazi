@@ -219,6 +219,18 @@ local panel_mount = ya.sync(function(st)
 		return setmetatable({ _area = area }, self)
 	end
 
+	local function pad_line(s, width)
+		local w = #s
+		if ui.width then
+			local ok, res = pcall(ui.width, s)
+			if ok and tonumber(res) then w = tonumber(res) end
+		end
+		if w < width then
+			return s .. string.rep(" ", width - w)
+		end
+		return s
+	end
+
 	function Panel:redraw()
 		local p = st._share_panel
 		if not p or not p.open then
@@ -227,33 +239,51 @@ local panel_mount = ya.sync(function(st)
 		local area = self._area
 		local rows = p.rows or {}
 		local total = #rows
-		local bw = math.min(area.w - 4, 80)
-		if bw < 24 then bw = area.w end
 		local max_show = math.max(1, area.h - 10)
 		local shown = (total == 0 and 1 or math.min(total, max_show))
+
+		-- 宽度自适应最长路径，但限制在舒适范围内
+		local longest = 18
+		for i = 1, math.min(total, max_show) do
+			local len = #(" ▸ " .. rows[i].path)
+			if ui.width then
+				local ok, w = pcall(ui.width, " ▸ " .. rows[i].path)
+				if ok and tonumber(w) then len = tonumber(w) end
+			end
+			if len > longest then longest = len end
+		end
+		local bw = math.min(area.w - 4, math.min(90, longest + 8))
+		if bw < math.min(area.w - 4, 28) then bw = math.min(area.w - 4, 28) end
+		if bw < 12 then bw = area.w end
+
 		local msg = p.msg or ""
 		local has_msg = (msg ~= "" and msg ~= "就绪")
-
-		local bh = 2 + 1 + shown + (has_msg and 1 or 0) + 1
+		local bh = 2 + 1 + shown + (has_msg and 1 or 0)
 		if bh > area.h - 2 then bh = area.h - 2 end
 		local bx = area.x + math.max(0, math.floor((area.w - bw) / 2))
 		local by = area.y + math.max(0, math.floor((area.h - bh) / 2))
 		local box = ui.Rect { x = bx, y = by, w = bw, h = bh }
 
-		local bg = ui.Style():bg("#282828"):fg("#ebdbb2")
+		-- 全部颜色跟随 yazi 当前主题（th）
+		local border_style = th.mgr.border_style or ui.Style()
+		local sel_style = th.indicator and th.indicator.current or ui.Style():reverse(true)
+		local title_style = ui.Style():bold()
+		local base_style = ui.Style()
+		local hint_style = th.mgr.border_style or ui.Style()
+
 		local out = {
 			ui.Clear(box),
-			ui.Border(ui.Edge.ALL):area(box):type(ui.Border.ROUNDED):style(ui.Style():bg("#282828"):fg("#fe8019")),
+			ui.Border(ui.Edge.ALL):area(box):type(ui.Border.ROUNDED):style(border_style),
 		}
 		local tx, tw = bx + 2, bw - 4
-		out[#out + 1] = ui.Text((" 分享 (%d)"):format(total))
+		out[#out + 1] = ui.Text(pad_line(" 分享 (" .. total .. ")", tw))
 			:area(ui.Rect { x = tx, y = by + 1, w = tw, h = 1 })
-			:style(ui.Style():bg("#282828"):fg("#fe8019"):bold())
+			:style(title_style)
 
 		if total == 0 then
-			out[#out + 1] = ui.Text("  （暂无分享）")
+			out[#out + 1] = ui.Text(pad_line("   （暂无分享）", tw))
 				:area(ui.Rect { x = tx, y = by + 2, w = tw, h = 1 })
-				:style(ui.Style():bg("#282828"):fg("#928374"))
+				:style(base_style)
 		else
 			local first = 1
 			if total > max_show then
@@ -265,17 +295,17 @@ local panel_mount = ya.sync(function(st)
 			for i = first, math.min(total, first + shown - 1) do
 				local r = rows[i]
 				local sel = (i == p.selected)
-				local prefix = sel and " ▸ " or "   "
-				local style = sel and ui.Style():bg("#3c3836"):fg("#fe8019"):bold() or bg
-				out[#out + 1] = ui.Text(prefix .. r.path)
-					:area(ui.Rect { x = tx, y = by + 2 + (i - first), w = tw, h = 1 }):style(style)
+				local line = (sel and " ▸ " or "   ") .. r.path
+				out[#out + 1] = ui.Text(pad_line(line, tw))
+					:area(ui.Rect { x = tx, y = by + 2 + (i - first), w = tw, h = 1 })
+					:style(sel and sel_style or base_style)
 			end
 		end
 
 		if has_msg then
-			out[#out + 1] = ui.Text(" " .. msg)
+			out[#out + 1] = ui.Text(pad_line(" " .. msg, tw))
 				:area(ui.Rect { x = tx, y = by + 2 + shown, w = tw, h = 1 })
-				:style(ui.Style():bg("#282828"):fg("#b8bb26"))
+				:style(hint_style)
 		end
 		return out
 	end
