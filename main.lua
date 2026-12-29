@@ -350,7 +350,7 @@ local function cmd_panel()
 				if rows[selected] then
 					local url = rows[selected].url
 					set_clipboard(url)
-					panel_set_state(nil, nil, "已复制到剪贴板: " .. url, nil)
+					panel_set_state(nil, nil, "已复制链接", nil)
 				else
 					panel_set_state(nil, nil, "没有可复制的分享", nil)
 				end
