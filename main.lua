@@ -270,25 +270,18 @@ local panel_mount = ya.sync(function(st)
 		local rows = p.rows or {}
 		local total = #rows
 
-		-- 固定宽高：只随屏幕尺寸变化，不随列表内容或选中项变化
-		local bw = math.floor(area.w * 0.6)
-		if bw < 30 then bw = math.min(area.w - 4, 30) end
-		if bw > area.w - 4 then bw = area.w - 4 end
-		if bw < 12 then bw = area.w end
-
-		local bh = math.floor(area.h * 0.5)
-		if bh < 8 then bh = math.min(area.h - 2, 8) end
-		if bh > area.h - 2 then bh = area.h - 2 end
-		if bh < 4 then bh = math.max(2, area.h - 2) end
+		-- 固定宽高与位置：按用户标定比例（212x70 屏幕上对应 bx=42, by=10, bw=126, bh=24），不随内容变化
+		local bw = math.floor(area.w * 0.595)
+		local bh = math.floor(area.h * 0.343)
+		local bx = area.x + math.floor(area.w * 0.2)
+		local by = area.y + math.floor(area.h * 0.143)
+		if bw > area.w - bx - 1 then bw = math.max(12, area.w - bx - 1) end
+		if bh > area.h - by - 1 then bh = math.max(5, area.h - by - 1) end
+		if bw > area.w - 2 then bw = math.max(8, area.w - 2) end
+		if bh > area.h - 2 then bh = math.max(3, area.h - 2) end
 
 		local list_h = math.max(1, bh - 3)
 		p.list_h = list_h
-
-		local bx = area.x + math.max(0, math.floor((area.w - bw) / 2))
-		local by = area.y + math.max(0, math.floor(area.h / 3))
-		if by + bh > area.y + area.h - 1 then
-			by = area.y + math.max(0, area.h - bh - 1)
-		end
 
 		local box = ui.Rect { x = bx, y = by, w = bw, h = bh }
 		local border_style = th.mgr.border_style or ui.Style()
