@@ -176,7 +176,12 @@ local function cmd_add()
 	end
 	local text = table.concat(urls, "\n")
 	set_clipboard(text)
-	local msg = (#urls > 1 and (#urls .. " 个分享链接已复制到剪贴板\n") or "分享链接已复制到剪贴板\n") .. text
+	local msg
+	if #urls > 1 then
+		msg = "已复制 " .. #urls .. " 个分享链接到剪贴板"
+	else
+		msg = "分享链接已复制到剪贴板\n" .. text
+	end
 	if #failed > 0 then
 		msg = msg .. "\n（" .. #failed .. " 项失败）"
 	end
@@ -216,7 +221,12 @@ local panel_is_open = ya.sync(function(st)
 end)
 
 local panel_mount = ya.sync(function(st)
-	st._share_panel = { rows = {}, selected = 1, scroll = 1, h_off = 0, list_h = 15, open = true }
+	local prev = st._share_panel or {}
+	st._share_panel = {
+		rows = prev.rows or {}, selected = prev.selected or 1,
+		scroll = prev.scroll or 1, h_off = prev.h_off or 0,
+		list_h = prev.list_h or 15, open = prev.open ~= false,
+	}
 	local Panel = { _id = "share.yazi.panel" }
 	Panel.__index = Panel
 
@@ -412,8 +422,8 @@ local function cmd_panel()
 	local scroll = 1
 	local h_off = 0
 	local list_h = panel_get_list_h()
-	panel_update({ rows = rows, selected = selected, scroll = scroll, h_off = h_off, open = true })
 	panel_mount()
+	panel_update({ rows = rows, selected = selected, scroll = scroll, h_off = h_off, open = true })
 
 	local ok, err = pcall(function()
 		while true do
