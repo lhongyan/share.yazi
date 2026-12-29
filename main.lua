@@ -30,6 +30,7 @@ local function run(cmd)
 	if out and out.status.success then
 		return out.stdout
 	end
+end
 
 -- 解析可执行的服务端二进制：
 -- 1. 开发目录下自行编译的 bin/share-yazi 优先
@@ -47,7 +48,6 @@ local function ensure_binary()
 		return LOCAL_BIN
 	end
 	return nil
-end
 end
 
 local function read_state()
