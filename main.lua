@@ -189,6 +189,8 @@ end
 local PANEL_CANDS = {
 	{ on = { "j", "<Down>" }, desc = "下一项" },
 	{ on = { "k", "<Up>" }, desc = "上一项" },
+	{ on = { "h", "<Left>" }, desc = "向左滚动" },
+	{ on = { "l", "<Right>" }, desc = "向右滚动" },
 	{ on = "y", desc = "复制链接" },
 	{ on = "d", desc = "删除分享" },
 	{ on = { "q", "<Esc>" }, desc = "关闭面板" },
@@ -196,13 +198,17 @@ local PANEL_CANDS = {
 
 local fetch_rows = nil
 
-local panel_set_state = ya.sync(function(st, rows, selected, open)
+local panel_update = ya.sync(function(st, patch)
 	st._share_panel = st._share_panel or {}
-	local p = st._share_panel
-	if rows ~= nil then p.rows = rows end
-	if selected ~= nil then p.selected = selected end
-	if open ~= nil then p.open = open end
+	for k, v in pairs(patch) do
+		st._share_panel[k] = v
+	end
 	ui.render()
+end)
+
+local panel_get_list_h = ya.sync(function(st)
+	local p = st._share_panel
+	return (p and p.list_h) or 15
 end)
 
 local panel_is_open = ya.sync(function(st)
@@ -210,7 +216,7 @@ local panel_is_open = ya.sync(function(st)
 end)
 
 local panel_mount = ya.sync(function(st)
-	st._share_panel = st._share_panel or { rows = {}, selected = 1, open = true }
+	st._share_panel = { rows = {}, selected = 1, scroll = 1, h_off = 0, list_h = 15, open = true }
 	local Panel = { _id = "share.yazi.panel" }
 	Panel.__index = Panel
 
@@ -218,16 +224,31 @@ local panel_mount = ya.sync(function(st)
 		return setmetatable({ _area = area }, self)
 	end
 
-	local function pad_line(s, width)
-		local w = #s
+	local function pad_line(str, width)
+		local w = #str
 		if ui.width then
-			local ok, res = pcall(ui.width, s)
+			local ok, res = pcall(ui.width, str)
 			if ok and tonumber(res) then w = tonumber(res) end
 		end
 		if w < width then
-			return s .. string.rep(" ", width - w)
+			return str .. string.rep(" ", width - w)
 		end
-		return s
+		return str
+	end
+
+	-- 按 UTF-8 字符数截取子串（start 为 1 起始的字符序号）
+	local function utf8_sub(str, start)
+		if start <= 1 then return str end
+		local i, n, len = 1, 1, #str
+		while i <= len and n < start do
+			local b = str:byte(i)
+			if b < 0x80 then i = i + 1
+			elseif b < 0xE0 then i = i + 2
+			elseif b < 0xF0 then i = i + 3
+			else i = i + 4 end
+			n = n + 1
+		end
+		return str:sub(i)
 	end
 
 	function Panel:redraw()
@@ -238,68 +259,76 @@ local panel_mount = ya.sync(function(st)
 		local area = self._area
 		local rows = p.rows or {}
 		local total = #rows
-		local max_show = math.max(1, area.h - 10)
-		local shown = (total == 0 and 1 or math.min(total, max_show))
 
-		-- 宽度自适应最长路径，但限制在舒适范围内
-		local longest = 18
-		for i = 1, math.min(total, max_show) do
-			local len = #(" ▸ " .. rows[i].path)
-			if ui.width then
-				local ok, w = pcall(ui.width, " ▸ " .. rows[i].path)
-				if ok and tonumber(w) then len = tonumber(w) end
-			end
-			if len > longest then longest = len end
-		end
-		local bw = math.min(area.w - 4, math.min(90, longest + 8))
-		if bw < math.min(area.w - 4, 28) then bw = math.min(area.w - 4, 28) end
+		-- 固定宽高：只随屏幕尺寸变化，不随列表内容或选中项变化
+		local bw = math.floor(area.w * 0.6)
+		if bw < 30 then bw = math.min(area.w - 4, 30) end
+		if bw > area.w - 4 then bw = area.w - 4 end
 		if bw < 12 then bw = area.w end
 
-		local bh = 2 + 1 + shown
+		local bh = math.floor(area.h * 0.5)
+		if bh < 8 then bh = math.min(area.h - 2, 8) end
 		if bh > area.h - 2 then bh = area.h - 2 end
+		if bh < 4 then bh = math.max(2, area.h - 2) end
+
+		local list_h = math.max(1, bh - 3)
+		p.list_h = list_h
+
 		local bx = area.x + math.max(0, math.floor((area.w - bw) / 2))
-		-- 顶边位于屏幕上方约 1/3 处（偏上弹窗位置），并保证底部不超出屏幕
 		local by = area.y + math.max(0, math.floor(area.h / 3))
 		if by + bh > area.y + area.h - 1 then
 			by = area.y + math.max(0, area.h - bh - 1)
 		end
-		local box = ui.Rect { x = bx, y = by, w = bw, h = bh }
 
-		-- 全部颜色跟随 yazi 当前主题（th）
+		local box = ui.Rect { x = bx, y = by, w = bw, h = bh }
 		local border_style = th.mgr.border_style or ui.Style()
-		local sel_style = th.indicator and th.indicator.current or ui.Style():reverse(true)
+		local sel_style = (th.indicator and th.indicator.current) or ui.Style():reverse(true)
 		local title_style = ui.Style():bold()
 		local base_style = ui.Style()
+		local track_style = border_style
 
 		local out = {
 			ui.Clear(box),
 			ui.Border(ui.Edge.ALL):area(box):type(ui.Border.ROUNDED):style(border_style),
 		}
-		local tx, tw = bx + 2, bw - 4
-		out[#out + 1] = ui.Text(pad_line(" 分享 (" .. total .. ")", tw))
-			:area(ui.Rect { x = tx, y = by + 1, w = tw, h = 1 })
+
+		local tx, tw = bx + 1, bw - 4
+		local bar_x = bx + bw - 2
+		out[#out + 1] = ui.Text(pad_line(" 分享 (" .. total .. ")", tw + 2))
+			:area(ui.Rect { x = tx, y = by + 1, w = tw + 2, h = 1 })
 			:style(title_style)
 
-		if total == 0 then
-			out[#out + 1] = ui.Text(pad_line("   （暂无分享）", tw))
-				:area(ui.Rect { x = tx, y = by + 2, w = tw, h = 1 })
-				:style(base_style)
-		else
-			local first = 1
-			if total > max_show then
-				first = p.selected - max_show + 1
-				if first < 1 then first = 1 end
-				if first + max_show - 1 > total then first = total - max_show + 1 end
-				if first < 1 then first = 1 end
-			end
-			for i = first, math.min(total, first + shown - 1) do
-				local r = rows[i]
+		local scroll = math.max(1, p.scroll or 1)
+		local h_off = p.h_off or 0
+
+		-- 固定高度的列表行（空位也补齐背景，保证框高恒定）
+		for r = 1, list_h do
+			local i = scroll + r - 1
+			local y = by + 1 + r
+			local text = ""
+			local style = base_style
+			if i <= total then
+				local item = rows[i]
 				local sel = (i == p.selected)
-				local line = (sel and " ▸ " or "   ") .. r.path
-				out[#out + 1] = ui.Text(pad_line(line, tw))
-					:area(ui.Rect { x = tx, y = by + 2 + (i - first), w = tw, h = 1 })
-					:style(sel and sel_style or base_style)
+				text = (sel and " ▸ " or "   ") .. utf8_sub(item.path, h_off + 1)
+				style = sel and sel_style or base_style
 			end
+			out[#out + 1] = ui.Text(pad_line(text, tw))
+				:area(ui.Rect { x = tx, y = y, w = tw, h = 1 }):style(style)
+
+			-- 右侧垂直滚动条：轨道 + 滑块
+			local bar_char, bar_style = "│", track_style
+			if total > list_h then
+				local thumb_h = math.max(1, math.floor(list_h * list_h / total))
+				local max_scroll = total - list_h
+				local cur_off = math.min(max_scroll, math.max(0, scroll - 1))
+				local thumb_pos = math.floor(cur_off * (list_h - thumb_h) / max_scroll + 0.5) + 1
+				if r >= thumb_pos and r < thumb_pos + thumb_h then
+					bar_char, bar_style = "█", title_style
+				end
+			end
+			out[#out + 1] = ui.Text(bar_char)
+				:area(ui.Rect { x = bar_x, y = y, w = 1, h = 1 }):style(bar_style)
 		end
 
 		return out
@@ -340,6 +369,31 @@ local function clamp_index(i, n)
 	return i
 end
 
+local function utf8_len(str)
+	local cont = select(2, str:gsub("[\128-\191]", ""))
+	return #str - cont
+end
+
+-- 保证选中项落在以 scroll 为起点的可视窗口内
+local function fix_scroll(selected, scroll, list_h, total)
+	scroll = math.max(1, math.min(scroll, math.max(1, total - list_h + 1)))
+	if selected < scroll then
+		scroll = selected
+	elseif selected >= scroll + list_h then
+		scroll = selected - list_h + 1
+	end
+	return math.max(1, math.min(scroll, math.max(1, total - list_h + 1)))
+end
+
+local function max_h_offset(rows, total)
+	local longest = 0
+	for i = 1, total do
+		local n = utf8_len(rows[i].path)
+		if n > longest then longest = n end
+	end
+	return math.max(0, longest - 20)
+end
+
 local function cmd_panel()
 	local bin = ensure_binary()
 	if not bin then
@@ -355,36 +409,51 @@ local function cmd_panel()
 
 	local rows = fetch_rows(st)
 	local selected = 1
-	panel_set_state(rows, selected, true)
+	local scroll = 1
+	local h_off = 0
+	local list_h = panel_get_list_h()
+	panel_update({ rows = rows, selected = selected, scroll = scroll, h_off = h_off, open = true })
 	panel_mount()
 
 	local ok, err = pcall(function()
 		while true do
 			local idx = ya.which({ cands = PANEL_CANDS, silent = true })
 			if idx == nil then
-				-- 非候选键忽略，不关闭面板也不传递给 yazi
-			elseif idx == 5 then
+				-- 非候选键忽略
+			elseif idx == 7 then
 				break -- q / Esc
 			elseif idx == 1 then
+				list_h = panel_get_list_h()
 				selected = clamp_index(selected + 1, #rows)
-				panel_set_state(nil, selected, nil)
+				scroll = fix_scroll(selected, scroll, list_h, #rows)
+				panel_update({ selected = selected, scroll = scroll })
 			elseif idx == 2 then
+				list_h = panel_get_list_h()
 				selected = clamp_index(selected - 1, #rows)
-				panel_set_state(nil, selected, nil)
+				scroll = fix_scroll(selected, scroll, list_h, #rows)
+				panel_update({ selected = selected, scroll = scroll })
 			elseif idx == 3 then
+				h_off = math.max(0, h_off - 10)
+				panel_update({ h_off = h_off })
+			elseif idx == 4 then
+				h_off = math.min(max_h_offset(rows, #rows), h_off + 10)
+				panel_update({ h_off = h_off })
+			elseif idx == 5 then
 				if rows[selected] then
 					set_clipboard(rows[selected].url)
 					notify("已复制链接", "info", 2)
 				else
 					notify("当前没有可复制的分享", "warn", 2)
 				end
-			elseif idx == 4 then
+			elseif idx == 6 then
+				list_h = panel_get_list_h()
 				if rows[selected] then
 					local tok = rows[selected].token
 					api(st.port, st.token, "POST", "/-/api/remove", { token = tok })
 					rows = fetch_rows(st)
 					selected = clamp_index(selected, #rows)
-					panel_set_state(rows, selected, nil)
+					scroll = fix_scroll(selected, scroll, list_h, #rows)
+					panel_update({ rows = rows, selected = selected, scroll = scroll })
 					notify("已取消该分享，链接已失效", "info", 2)
 				else
 					notify("当前没有可删除的分享", "warn", 2)
