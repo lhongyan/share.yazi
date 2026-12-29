@@ -258,7 +258,11 @@ local panel_mount = ya.sync(function(st)
 		local bh = 2 + 1 + shown
 		if bh > area.h - 2 then bh = area.h - 2 end
 		local bx = area.x + math.max(0, math.floor((area.w - bw) / 2))
-		local by = area.y + math.max(0, math.floor((area.h - bh) / 2))
+		-- 顶边位于屏幕上方约 1/3 处（偏上弹窗位置），并保证底部不超出屏幕
+		local by = area.y + math.max(0, math.floor(area.h / 3))
+		if by + bh > area.y + area.h - 1 then
+			by = area.y + math.max(0, area.h - bh - 1)
+		end
 		local box = ui.Rect { x = bx, y = by, w = bw, h = bh }
 
 		-- 全部颜色跟随 yazi 当前主题（th）
