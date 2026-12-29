@@ -319,9 +319,9 @@ local panel_mount = ya.sync(function(st)
 			out[#out + 1] = ui.Text(pad_line(text, tw))
 				:area(ui.Rect { x = tx, y = y, w = tw, h = 1 }):style(style)
 
-			-- 右侧垂直滚动条：轨道 + 滑块
-			local bar_char, bar_style = "│", track_style
+			-- 右侧垂直滚动条：仅在内容超出一屏需要滚动时绘制
 			if total > list_h then
+				local bar_char, bar_style = "│", track_style
 				local thumb_h = math.max(1, math.floor(list_h * list_h / total))
 				local max_scroll = total - list_h
 				local cur_off = math.min(max_scroll, math.max(0, scroll - 1))
@@ -329,9 +329,9 @@ local panel_mount = ya.sync(function(st)
 				if r >= thumb_pos and r < thumb_pos + thumb_h then
 					bar_char, bar_style = "█", title_style
 				end
+				out[#out + 1] = ui.Text(bar_char)
+					:area(ui.Rect { x = bar_x, y = y, w = 1, h = 1 }):style(bar_style)
 			end
-			out[#out + 1] = ui.Text(bar_char)
-				:area(ui.Rect { x = bar_x, y = y, w = 1, h = 1 }):style(bar_style)
 		end
 
 		return out
