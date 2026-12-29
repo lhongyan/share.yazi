@@ -211,7 +211,7 @@ local panel_is_open = ya.sync(function(st)
 end)
 
 local panel_mount = ya.sync(function(st)
-	st._share_panel = st._share_panel or { rows = {}, selected = 1, msg = "就绪", open = true }
+	st._share_panel = st._share_panel or { rows = {}, selected = 1, msg = "", open = true }
 	local Panel = { _id = "share.yazi.panel" }
 	Panel.__index = Panel
 
@@ -225,25 +225,20 @@ local panel_mount = ya.sync(function(st)
 			return {}
 		end
 		local area = self._area
-		local total = #p.rows
-		local bw = math.min(area.w - 4, 84)
-		if bw < 30 then bw = area.w end
-		local max_show = math.floor((area.h - 7) / 2)
-		if max_show < 1 then max_show = 1 end
-		local bh = math.min(area.h - 2, math.max(7, math.min(total, max_show) * 2 + 6))
+		local rows = p.rows or {}
+		local total = #rows
+		local bw = math.min(area.w - 4, 80)
+		if bw < 24 then bw = area.w end
+		local max_show = math.max(1, area.h - 10)
+		local shown = (total == 0 and 1 or math.min(total, max_show))
+		local msg = p.msg or ""
+		local has_msg = (msg ~= "" and msg ~= "就绪")
 
+		local bh = 2 + 1 + shown + (has_msg and 1 or 0) + 1
+		if bh > area.h - 2 then bh = area.h - 2 end
 		local bx = area.x + math.max(0, math.floor((area.w - bw) / 2))
 		local by = area.y + math.max(0, math.floor((area.h - bh) / 2))
 		local box = ui.Rect { x = bx, y = by, w = bw, h = bh }
-
-		-- 可视窗口内滚动显示，保证选中项始终可见
-		local first = 1
-		if total > max_show then
-			first = p.selected - max_show + 1
-			if first < 1 then first = 1 end
-			if first + max_show - 1 > total then first = total - max_show + 1 end
-			if first < 1 then first = 1 end
-		end
 
 		local bg = ui.Style():bg("#282828"):fg("#ebdbb2")
 		local out = {
@@ -251,35 +246,37 @@ local panel_mount = ya.sync(function(st)
 			ui.Border(ui.Edge.ALL):area(box):type(ui.Border.ROUNDED):style(ui.Style():bg("#282828"):fg("#fe8019")),
 		}
 		local tx, tw = bx + 2, bw - 4
-		out[#out + 1] = ui.Text((" share.yazi 分享面板（共 %d 项）"):format(total))
+		out[#out + 1] = ui.Text((" 分享 (%d)"):format(total))
 			:area(ui.Rect { x = tx, y = by + 1, w = tw, h = 1 })
 			:style(ui.Style():bg("#282828"):fg("#fe8019"):bold())
 
-		for i = first, math.min(total, first + max_show - 1) do
-			local r = p.rows[i]
-			local row_idx = i - first
-			local y = by + 3 + row_idx * 2
-			local sel = (i == p.selected)
-			local prefix = sel and "▸ " or "  "
-			local kind_tag = r.kind == "dir" and "[目录] " or "[文件] "
-			local path_style = sel and ui.Style():bg("#3c3836"):fg("#fe8019"):bold() or bg
-			local url_style = sel and ui.Style():bg("#3c3836"):fg("#b8bb26") or ui.Style():bg("#282828"):fg("#928374")
-			out[#out + 1] = ui.Text(prefix .. kind_tag .. r.path)
-				:area(ui.Rect { x = tx, y = y, w = tw, h = 1 }):style(path_style)
-			out[#out + 1] = ui.Text("   " .. r.url)
-				:area(ui.Rect { x = tx, y = y + 1, w = tw, h = 1 }):style(url_style)
+		if total == 0 then
+			out[#out + 1] = ui.Text("  （暂无分享）")
+				:area(ui.Rect { x = tx, y = by + 2, w = tw, h = 1 })
+				:style(ui.Style():bg("#282828"):fg("#928374"))
+		else
+			local first = 1
+			if total > max_show then
+				first = p.selected - max_show + 1
+				if first < 1 then first = 1 end
+				if first + max_show - 1 > total then first = total - max_show + 1 end
+				if first < 1 then first = 1 end
+			end
+			for i = first, math.min(total, first + shown - 1) do
+				local r = rows[i]
+				local sel = (i == p.selected)
+				local prefix = sel and " ▸ " or "   "
+				local style = sel and ui.Style():bg("#3c3836"):fg("#fe8019"):bold() or bg
+				out[#out + 1] = ui.Text(prefix .. r.path)
+					:area(ui.Rect { x = tx, y = by + 2 + (i - first), w = tw, h = 1 }):style(style)
+			end
 		end
 
-		local msg = p.msg or ""
-		if msg:len() > (tw - 2) then
-			msg = msg:sub(1, tw - 2) .. "…"
+		if has_msg then
+			out[#out + 1] = ui.Text(" " .. msg)
+				:area(ui.Rect { x = tx, y = by + 2 + shown, w = tw, h = 1 })
+				:style(ui.Style():bg("#282828"):fg("#b8bb26"))
 		end
-		out[#out + 1] = ui.Text(msg)
-			:area(ui.Rect { x = tx, y = by + bh - 3, w = tw, h = 1 })
-			:style(ui.Style():bg("#282828"):fg("#b8bb26"))
-		out[#out + 1] = ui.Text(" j/k 移动   y 复制链接   d 删除分享   q 关闭")
-			:area(ui.Rect { x = tx, y = by + bh - 2, w = tw, h = 1 })
-			:style(ui.Style():bg("#282828"):fg("#928374"))
 		return out
 	end
 
@@ -333,7 +330,7 @@ local function cmd_panel()
 
 	local rows = fetch_rows(st)
 	local selected = 1
-	panel_set_state(rows, selected, "就绪", true)
+	panel_set_state(rows, selected, "", true)
 	panel_mount()
 
 	local ok, err = pcall(function()
@@ -345,10 +342,10 @@ local function cmd_panel()
 				break -- q / Esc
 			elseif idx == 1 then
 				selected = clamp_index(selected + 1, #rows)
-				panel_set_state(nil, selected, nil, nil)
+				panel_set_state(nil, selected, "", nil)
 			elseif idx == 2 then
 				selected = clamp_index(selected - 1, #rows)
-				panel_set_state(nil, selected, nil, nil)
+				panel_set_state(nil, selected, "", nil)
 			elseif idx == 3 then
 				if rows[selected] then
 					local url = rows[selected].url
