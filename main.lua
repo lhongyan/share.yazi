@@ -17,8 +17,8 @@ local LOCAL_BIN = DATA_BIN_DIR .. "/share-yazi"
 local STATE_FILE = (os.getenv("XDG_STATE_HOME") or (os.getenv("HOME") .. "/.local/state"))
 	.. "/share.yazi/state.json"
 
-local function notify(msg, level)
-	ya.notify({ title = "局域网分享", content = msg, level = level or "info", timeout = 4 })
+local function notify(msg, level, timeout)
+	ya.notify({ title = "局域网分享", content = msg, level = level or "info", timeout = timeout or 4 })
 end
 
 local function run(cmd)
@@ -196,12 +196,11 @@ local PANEL_CANDS = {
 
 local fetch_rows = nil
 
-local panel_set_state = ya.sync(function(st, rows, selected, msg, open)
+local panel_set_state = ya.sync(function(st, rows, selected, open)
 	st._share_panel = st._share_panel or {}
 	local p = st._share_panel
 	if rows ~= nil then p.rows = rows end
 	if selected ~= nil then p.selected = selected end
-	if msg ~= nil then p.msg = msg end
 	if open ~= nil then p.open = open end
 	ui.render()
 end)
@@ -211,7 +210,7 @@ local panel_is_open = ya.sync(function(st)
 end)
 
 local panel_mount = ya.sync(function(st)
-	st._share_panel = st._share_panel or { rows = {}, selected = 1, msg = "", open = true }
+	st._share_panel = st._share_panel or { rows = {}, selected = 1, open = true }
 	local Panel = { _id = "share.yazi.panel" }
 	Panel.__index = Panel
 
@@ -256,9 +255,7 @@ local panel_mount = ya.sync(function(st)
 		if bw < math.min(area.w - 4, 28) then bw = math.min(area.w - 4, 28) end
 		if bw < 12 then bw = area.w end
 
-		local msg = p.msg or ""
-		local has_msg = (msg ~= "" and msg ~= "就绪")
-		local bh = 2 + 1 + shown + (has_msg and 1 or 0)
+		local bh = 2 + 1 + shown
 		if bh > area.h - 2 then bh = area.h - 2 end
 		local bx = area.x + math.max(0, math.floor((area.w - bw) / 2))
 		local by = area.y + math.max(0, math.floor((area.h - bh) / 2))
@@ -269,7 +266,6 @@ local panel_mount = ya.sync(function(st)
 		local sel_style = th.indicator and th.indicator.current or ui.Style():reverse(true)
 		local title_style = ui.Style():bold()
 		local base_style = ui.Style()
-		local hint_style = th.mgr.border_style or ui.Style()
 
 		local out = {
 			ui.Clear(box),
@@ -302,11 +298,6 @@ local panel_mount = ya.sync(function(st)
 			end
 		end
 
-		if has_msg then
-			out[#out + 1] = ui.Text(pad_line(" " .. msg, tw))
-				:area(ui.Rect { x = tx, y = by + 2 + shown, w = tw, h = 1 })
-				:style(hint_style)
-		end
 		return out
 	end
 
@@ -360,7 +351,7 @@ local function cmd_panel()
 
 	local rows = fetch_rows(st)
 	local selected = 1
-	panel_set_state(rows, selected, "", true)
+	panel_set_state(rows, selected, true)
 	panel_mount()
 
 	local ok, err = pcall(function()
@@ -372,17 +363,16 @@ local function cmd_panel()
 				break -- q / Esc
 			elseif idx == 1 then
 				selected = clamp_index(selected + 1, #rows)
-				panel_set_state(nil, selected, "", nil)
+				panel_set_state(nil, selected, nil)
 			elseif idx == 2 then
 				selected = clamp_index(selected - 1, #rows)
-				panel_set_state(nil, selected, "", nil)
+				panel_set_state(nil, selected, nil)
 			elseif idx == 3 then
 				if rows[selected] then
-					local url = rows[selected].url
-					set_clipboard(url)
-					panel_set_state(nil, nil, "已复制链接", nil)
+					set_clipboard(rows[selected].url)
+					notify("已复制链接", "info", 2)
 				else
-					panel_set_state(nil, nil, "没有可复制的分享", nil)
+					notify("当前没有可复制的分享", "warn", 2)
 				end
 			elseif idx == 4 then
 				if rows[selected] then
@@ -390,9 +380,10 @@ local function cmd_panel()
 					api(st.port, st.token, "POST", "/-/api/remove", { token = tok })
 					rows = fetch_rows(st)
 					selected = clamp_index(selected, #rows)
-					panel_set_state(rows, selected, "已取消该分享（链接已失效）", nil)
+					panel_set_state(rows, selected, nil)
+					notify("已取消该分享，链接已失效", "info", 2)
 				else
-					panel_set_state(nil, nil, "当前没有可取消的分享", nil)
+					notify("当前没有可删除的分享", "warn", 2)
 				end
 			end
 		end
