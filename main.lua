@@ -9,7 +9,11 @@ local function plugin_dir()
 	return base .. "/yazi/plugins/share.yazi"
 end
 
-local BIN = plugin_dir() .. "/bin/share-yazi"
+local DEV_BIN = plugin_dir() .. "/bin/share-yazi"
+local ASSET_BIN = plugin_dir() .. "/assets/share-yazi"
+local DATA_BIN_DIR = (os.getenv("XDG_DATA_HOME") or (os.getenv("HOME") .. "/.local/share")) .. "/share.yazi"
+local LOCAL_BIN = DATA_BIN_DIR .. "/share-yazi"
+
 local STATE_FILE = (os.getenv("XDG_STATE_HOME") or (os.getenv("HOME") .. "/.local/state"))
 	.. "/share.yazi/state.json"
 
@@ -26,6 +30,24 @@ local function run(cmd)
 	if out and out.status.success then
 		return out.stdout
 	end
+
+-- 解析可执行的服务端二进制：
+-- 1. 开发目录下自行编译的 bin/share-yazi 优先
+-- 2. 否则把随 ya pkg 分发的 assets/share-yazi（只读无执行权限）复制到用户数据目录并赋予执行权限
+local function ensure_binary()
+	if run({ "sh", "-c", 'test -x "$1"', "sh", DEV_BIN }) ~= nil then
+		return DEV_BIN
+	end
+	local ok = run({
+		"sh", "-c",
+		'set -e; d="$1"; a="$2"; mkdir -p "$d"; if [ ! -x "$d/share-yazi" ] || ! cmp -s "$a" "$d/share-yazi"; then cp "$a" "$d/share-yazi"; chmod 755 "$d/share-yazi"; fi',
+		"sh", DATA_BIN_DIR, ASSET_BIN,
+	})
+	if ok ~= nil then
+		return LOCAL_BIN
+	end
+	return nil
+end
 end
 
 local function read_state()
@@ -73,13 +95,13 @@ local function server_alive(st)
 	return st and api(st.port, st.token, "GET", "/-/api/ping") == "ok"
 end
 
-local function ensure_server()
+local function ensure_server(bin)
 	local st = read_state()
 	if server_alive(st) then
 		return st
 	end
 	Command("setsid")
-		:arg({ "-f", BIN, "serve" })
+		:arg({ "-f", bin, "serve" })
 		:stdin(Command.NULL):stdout(Command.NULL):stderr(Command.NULL)
 		:spawn()
 	for _ = 1, 25 do
@@ -129,7 +151,11 @@ local function cmd_add()
 	if #paths == 0 then
 		return notify("没有选中的文件", "warn")
 	end
-	local st = ensure_server()
+	local bin = ensure_binary()
+	if not bin then
+		return notify("未找到服务端二进制（缺少 assets/share-yazi 或无写权限）", "error")
+	end
+	local st = ensure_server(bin)
 	if not st then
 		return notify("服务端启动失败（需要 curl）", "error")
 	end
@@ -291,7 +317,11 @@ local function clamp_index(i, n)
 end
 
 local function cmd_panel()
-	local st = ensure_server()
+	local bin = ensure_binary()
+	if not bin then
+		return notify("未找到服务端二进制（缺少 assets/share-yazi）", "error")
+	end
+	local st = ensure_server(bin)
 	if not st then
 		return notify("服务端启动失败", "error")
 	end

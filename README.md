@@ -27,7 +27,7 @@
 
 ## 安装
 
-仓库已附带 Linux x86_64 预编译二进制 `bin/share-yazi`，安装后即可使用：
+仓库已附带 Linux x86_64 预编译二进制 `assets/share-yazi`，安装后即可使用。由于 yazi 的 `ya pkg` 会把文件设为只读（`0444`）且只部署 `main.lua` 和 `assets/` 等内容，插件首次运行时会自动把 `assets/share-yazi` 复制到 `~/.local/share/share.yazi/share-yazi` 并加上执行权限（以后 `ya pkg upgrade` 更新预编译二进制也会自动同步到该目录，不影响升级）。
 
 ```bash
 ya pkg add lhongyan/share
@@ -44,9 +44,11 @@ git clone https://github.com/lhongyan/share.yazi ~/.config/yazi/plugins/share.ya
 ```bash
 cd ~/.config/yazi/plugins/share.yazi
 cargo build --release
-rm -f bin/share-yazi
-cp target/release/share-yazi bin/share-yazi
+cp target/release/share-yazi ~/.local/share/share.yazi/share-yazi
+chmod 755 ~/.local/share/share.yazi/share-yazi
 ```
+
+开发调试时也可以把编译产物放到仓库目录的 `bin/share-yazi`（可执行），插件会优先使用它而不覆盖。
 
 ## 配置键位
 
@@ -101,7 +103,7 @@ desc = "停止全部分享"
 - 悬浮面板渲染：`Modal:children_add` 把自定义组件（带 `_id`）挂到 yazi 的 `Modal` 层，在 `redraw()` 中用 `ui.Clear`、`ui.Border`、`ui.Text` 绘制 Gruvbox Dark 配色弹窗，状态更新后调用 `ui.render()` 即时重绘。
 - 悬浮面板按键：在主界面不挂起的前提下用 `ya.which({ cands = ..., silent = true })` 循环读键——yazi 原生把按键分发给 `Which` 层，面板自动获得键盘焦点，退出循环时通过 `Modal:children_remove` 移除浮层并恢复 yazi 按键分发。
 - `src/main.rs`（`serve` 子命令）：绑定 `0.0.0.0` 随机端口，纯 `std` 解析 HTTP/1.1，为每个连接开线程流式发送文件（64 KB 缓冲，支持大文件与 Range），跳过 `getfqdn` 避免慢 DNS 下反查 IP 卡顿。状态保存在 `~/.local/state/share.yazi/state.json`（权限 `0600`），收到 `SIGINT`/`SIGTERM` 或 `/shutdown` 请求时退出并删除。
-  - 另外二进制保留了独立的 `panel` 子命令（纯 Rust TUI），可在任意独立终端里直接运行 `bin/share-yazi panel` 作为命令行管理工具使用。
+  - 二进制还保留了独立的 `panel` 子命令（纯 Rust TUI），可在独立终端里直接运行 `~/.local/share/share.yazi/share-yazi panel` 使用（注意面板快捷键以 `q/j/k/y/d` 的 yazi 内 Lua 悬浮面板为准）。
 
 ## License
 
